@@ -1,0 +1,628 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Low-Bandwidth P2P Video Chat</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Custom styles for a cleaner UI and responsive video display */
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f7f7f7;
+        }
+        .video-container {
+            position: relative;
+            background-color: #2c3e50; /* Dark background for videos */
+            min-height: 240px;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+        video {
+            width: 100%;
+            height: 100%;
+            object-fit: cover; /* Ensure video fills the container without distortion */
+            border-radius: 0.5rem;
+        }
+        #localVideo {
+            width: 150px; /* Small local preview */
+            height: 112px;
+            position: absolute;
+            top: 10px;
+            right: 10px;
+            border: 2px solid #3498db;
+            z-index: 10;
+        }
+        #remoteVideo {
+            width: 100%;
+            height: 100%;
+            min-height: 300px;
+        }
+        /* Style for the overlay status text */
+        #videoPlaceholder {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            z-index: 15; /* Above local video */
+            pointer-events: none;
+            padding: 0.75rem 1.5rem;
+            border-radius: 0.5rem;
+            background-color: rgba(0, 0, 0, 0.8); /* Dark semi-transparent background */
+            color: white;
+            font-weight: 600;
+            font-size: 1.125rem;
+            text-align: center;
+        }
+
+        .status-badge {
+            font-weight: 600;
+            padding: 0.25rem 0.75rem;
+            border-radius: 9999px;
+            font-size: 0.75rem;
+        }
+        .text-status-idle { color: #f39c12; background-color: #fefce8; }
+        .text-status-connecting { color: #3498db; background-color: #eff6ff; }
+        .text-status-incall { color: #2ecc71; background-color: #ecfdf5; }
+        .text-status-error { color: #e74c3c; background-color: #fef2f2; }
+    </style>
+</head>
+<body class="p-4 md:p-8 min-h-screen">
+
+    <div class="max-w-4xl mx-auto bg-white shadow-xl rounded-xl p-6 md:p-8">
+        <header class="mb-6 border-b pb-4">
+            <h1 class="text-3xl font-bold text-gray-800">Low-Bandwidth Video App</h1>
+            <p class="text-gray-500">Peer-to-Peer calling optimized for moderate networks (target 720p @ max 25fps).</p>
+            <p id="userIdDisplay" class="text-xs mt-2 text-gray-400 truncate">User ID: Loading...</p>
+        </header>
+
+        <main class="grid grid-cols-1 lg:col-cols-3 gap-6">
+            
+            <!-- Controls Panel -->
+            <div class="lg:col-span-1 space-y-4">
+                <div class="p-4 border border-gray-200 rounded-lg space-y-3">
+                    <label for="callIdInput" class="block text-sm font-medium text-gray-700">Enter Call ID (e.g., 'room123')</label>
+                    <input type="text" id="callIdInput" placeholder="Room ID" value="lowband-room"
+                           class="w-full p-2 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500 transition duration-150">
+                    
+                    <button id="createButton" onclick="createCall()"
+                            class="w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold py-2 px-4 rounded-lg shadow-md transition duration-200 disabled:bg-gray-400">
+                        Start New Call (Caller)
+                    </button>
+                    
+                    <button id="answerButton" onclick="joinCall()"
+                            class="w-full bg-green-600 hover:bg-green-700 text-white font-semibold py-2 px-4 rounded-lg shadow-md transition duration-200 disabled:bg-gray-400">
+                        Join Call (Callee)
+                    </button>
+                </div>
+
+                <!-- Status and Actions -->
+                <div class="p-4 border border-gray-200 rounded-lg space-y-3">
+                    <div class="flex items-center justify-between">
+                        <span class="text-sm font-medium text-gray-700">Call Status:</span>
+                        <span id="callStatus" class="status-badge text-status-idle">Idle</span>
+                    </div>
+
+                    <button id="hangupButton" onclick="hangUp()" disabled
+                            class="w-full bg-red-600 hover:bg-red-700 text-white font-semibold py-2 px-4 rounded-lg shadow-md transition duration-200 disabled:bg-gray-400">
+                        Hang Up
+                    </button>
+
+                    <button id="toggleAudioButton" onclick="toggleMedia('audio')" disabled
+                            class="w-1/2 bg-yellow-500 hover:bg-yellow-600 text-white font-semibold py-2 px-2 rounded-lg shadow-md transition duration-200 disabled:bg-gray-400">
+                        Mute Audio
+                    </button>
+                     <button id="toggleVideoButton" onclick="toggleMedia('video')" disabled
+                            class="w-1/2 bg-yellow-500 hover:bg-yellow-600 text-white font-semibold py-2 px-2 rounded-lg shadow-md transition duration-200 disabled:bg-gray-400">
+                        Stop Video
+                    </button>
+                </div>
+            </div>
+
+            <!-- Video Display -->
+            <div class="lg:col-span-2 video-container rounded-lg shadow-inner overflow-hidden">
+                <video id="remoteVideo" autoplay playsinline class="rounded-lg"></video>
+                <video id="localVideo" muted autoplay playsinline class="rounded-lg shadow-md"></video>
+                <!-- Status Overlay on Video -->
+                <p id="videoPlaceholder" class="text-white text-lg absolute" style="pointer-events: none;">Waiting for streams...</p>
+            </div>
+
+            <!-- Message Box for Errors/Info -->
+            <div id="messageBox" class="lg:col-span-3 hidden bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded relative" role="alert">
+                <strong class="font-bold">Error:</strong>
+                <span id="messageText" class="block sm:inline"></span>
+            </div>
+
+        </main>
+    </div>
+
+    <!-- Firebase SDK Imports -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, getDoc, setDoc, collection, addDoc, onSnapshot, updateDoc, deleteDoc, getDocs } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        
+        // Ensure firebase config and app ID are available
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        let app;
+        let db;
+        let auth;
+        let userId;
+
+        // Global WebRTC variables
+        window.pc = null;
+        window.localStream = null;
+        window.remoteStream = null;
+        window.callId = null;
+
+        // DOM elements
+        const localVideo = document.getElementById('localVideo');
+        const remoteVideo = document.getElementById('remoteVideo');
+        const videoPlaceholder = document.getElementById('videoPlaceholder');
+        const callStatusElement = document.getElementById('callStatus');
+        const callIdInput = document.getElementById('callIdInput');
+        const createButton = document.getElementById('createButton');
+        const answerButton = document.getElementById('answerButton');
+        const hangupButton = document.getElementById('hangupButton');
+        const toggleAudioButton = document.getElementById('toggleAudioButton');
+        const toggleVideoButton = document.getElementById('toggleVideoButton');
+        const userIdDisplay = document.getElementById('userIdDisplay');
+        const messageBox = document.getElementById('messageBox');
+        const messageText = document.getElementById('messageText');
+        
+        // Targeted medium-bandwidth focused media constraints (720p resolution, now max 25fps)
+        const LOW_BANDWIDTH_CONSTRAINTS = {
+            audio: true,
+            video: {
+                width: { ideal: 1280, max: 1280 }, // Target 720p width
+                height: { ideal: 720, max: 720 },   // Target 720p height
+                frameRate: { max: 25 } // Increased FPS limit for smoother motion
+            }
+        };
+
+        // STUN servers help peers find each other's public IP address
+        const ICE_SERVERS = {
+            iceServers: [
+                { urls: 'stun:stun.l.google.com:19302' },
+                { urls: 'stun:stun1.l.google.com:19302' },
+            ]
+        };
+
+        /***************************
+         * UI UTILITIES
+         ***************************/
+
+        /** Displays error/info messages in the dedicated UI box. */
+        function displayMessage(message, isError = true) {
+            messageBox.classList.remove('hidden');
+            if (isError) {
+                messageBox.classList.add('bg-red-100', 'border-red-400', 'text-red-700');
+                messageBox.classList.remove('bg-green-100', 'border-green-400', 'text-green-700');
+            } else {
+                messageBox.classList.add('bg-green-100', 'border-green-400', 'text-green-700');
+                messageBox.classList.remove('bg-red-100', 'border-red-400', 'text-red-700');
+            }
+            messageText.textContent = message;
+            setTimeout(() => {
+                messageBox.classList.add('hidden');
+            }, 5000);
+        }
+
+        /** Updates the call status badge and button states. */
+        function updateStatus(status) {
+            window.callStatus = status;
+            callStatusElement.textContent = status; // Update control panel badge
+
+            // Reset classes on status badge
+            callStatusElement.className = 'status-badge';
+            toggleAudioButton.disabled = true;
+            toggleVideoButton.disabled = true;
+            hangupButton.disabled = true;
+            createButton.disabled = false;
+            answerButton.disabled = false;
+            callIdInput.disabled = false;
+            
+            // Show video overlay by default for statuses other than In-Call
+            videoPlaceholder.classList.remove('hidden'); 
+
+            switch (status) {
+                case 'Idle':
+                    callStatusElement.classList.add('text-status-idle');
+                    localVideo.srcObject = null;
+                    remoteVideo.srcObject = null;
+                    videoPlaceholder.textContent = "Waiting for streams. Enter an ID and Start/Join.";
+                    break;
+                case 'Initializing':
+                    callStatusElement.classList.add('text-status-connecting');
+                    createButton.disabled = true;
+                    answerButton.disabled = true;
+                    callIdInput.disabled = true;
+                    videoPlaceholder.textContent = "Requesting camera/mic...";
+                    break;
+                case 'Connecting':
+                    callStatusElement.classList.add('text-status-connecting');
+                    hangupButton.disabled = false;
+                    videoPlaceholder.textContent = "Negotiating connection...";
+                    break;
+                case 'In-Call':
+                    callStatusElement.classList.add('text-status-incall');
+                    hangupButton.disabled = false;
+                    toggleAudioButton.disabled = false;
+                    toggleVideoButton.disabled = false;
+                    videoPlaceholder.textContent = "Connected";
+                    // Only hide the placeholder when the call is established
+                    videoPlaceholder.classList.add('hidden'); 
+                    break;
+                case 'Error':
+                    callStatusElement.classList.add('text-status-error');
+                    hangupButton.disabled = false;
+                    videoPlaceholder.textContent = `Error: Please check console.`;
+                    break;
+            }
+        }
+
+        /** Toggles audio/video tracks for mute functionality. */
+        window.toggleMedia = function(type) {
+            if (!window.localStream) return;
+            const track = type === 'audio' ? window.localStream.getAudioTracks()[0] : window.localStream.getVideoTracks()[0];
+            if (!track) return;
+            
+            track.enabled = !track.enabled;
+            const button = type === 'audio' ? toggleAudioButton : toggleVideoButton;
+            
+            if (track.enabled) {
+                button.classList.remove('bg-red-500', 'hover:bg-red-600');
+                button.classList.add('bg-yellow-500', 'hover:bg-yellow-600');
+                button.textContent = type === 'audio' ? 'Mute Audio' : 'Stop Video';
+            } else {
+                button.classList.remove('bg-yellow-500', 'hover:bg-yellow-600');
+                button.classList.add('bg-red-500', 'hover:bg-red-600');
+                button.textContent = type === 'audio' ? 'Unmute Audio' : 'Start Video';
+            }
+        }
+
+        /***************************
+         * FIREBASE & AUTH SETUP
+         ***************************/
+
+        /** Initializes Firebase and signs in the user. */
+        async function initializeFirebase() {
+            if (!firebaseConfig) {
+                updateStatus('Error');
+                return displayMessage("Firebase configuration is missing.", true);
+            }
+            
+            try {
+                // Set Firestore debug logging
+                setLogLevel('debug');
+                
+                app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+                
+                // Sign in logic
+                if (initialAuthToken) {
+                    await signInWithCustomToken(auth, initialAuthToken);
+                } else {
+                    await signInAnonymously(auth);
+                }
+
+                // Wait for auth state to change and get the user ID
+                onAuthStateChanged(auth, (user) => {
+                    if (user) {
+                        userId = user.uid;
+                        userIdDisplay.textContent = `User ID: ${userId}`;
+                        updateStatus('Idle');
+                        console.log("Firebase Auth Ready. User ID:", userId);
+                    } else {
+                        // This should ideally not happen if sign-in is successful
+                        userId = null;
+                        userIdDisplay.textContent = `User ID: Not Signed In`;
+                        updateStatus('Error');
+                        displayMessage("Authentication failed. Please check setup.", true);
+                    }
+                });
+
+            } catch (error) {
+                console.error("Firebase initialization failed:", error);
+                updateStatus('Error');
+                displayMessage(`Initialization Error: ${error.message}`, true);
+            }
+        }
+
+        /***************************
+         * WEBRTC CORE FUNCTIONS
+         ***************************/
+
+        /** Sets up the RTCPeerConnection object and listeners. */
+        async function setupPeerConnection(isCaller, callDocRef) {
+            updateStatus('Connecting');
+            window.pc = new RTCPeerConnection(ICE_SERVERS);
+            
+            // Add local tracks to the connection
+            window.localStream.getTracks().forEach(track => {
+                window.pc.addTrack(track, window.localStream);
+            });
+
+            // Handle remote track/stream arrival
+            window.pc.ontrack = (event) => {
+                console.log('Remote track received:', event.track.kind);
+                if (event.streams && event.streams[0]) {
+                    window.remoteStream = event.streams[0];
+                    remoteVideo.srcObject = window.remoteStream;
+                    updateStatus('In-Call');
+                }
+            };
+            
+            // Handle ICE Candidate gathering
+            window.pc.onicecandidate = async (event) => {
+                if (event.candidate) {
+                    const candidateData = event.candidate.toJSON();
+                    const candidatesCollectionName = isCaller ? 'callerCandidates' : 'calleeCandidates';
+                    try {
+                        await addDoc(collection(callDocRef, candidatesCollectionName), candidateData);
+                        console.log('Sent ICE Candidate:', candidateData.candidate.substring(0, 30) + '...');
+                    } catch (e) {
+                        console.error('Error adding ICE candidate:', e);
+                        displayMessage('Failed to send connection data.', true);
+                    }
+                }
+            };
+
+            // Monitor connection state
+            window.pc.onconnectionstatechange = (event) => {
+                console.log('Connection state changed:', window.pc.connectionState);
+                if (window.pc.connectionState === 'connected') {
+                    updateStatus('In-Call');
+                    displayMessage('Video call established!', false);
+                } else if (window.pc.connectionState === 'disconnected' || window.pc.connectionState === 'failed') {
+                    displayMessage(`Connection dropped. Status: ${window.pc.connectionState}. Attempting to reconnect or hang up.`, true);
+                    if (window.callStatus === 'In-Call') {
+                        // Simple logic to retry connection by hanging up and forcing re-join
+                        hangUp();
+                    }
+                }
+            };
+        }
+
+        /** Retrieves local camera and microphone stream. */
+        async function getLocalStream() {
+            if (window.localStream) return window.localStream;
+
+            updateStatus('Initializing');
+            try {
+                // Apply medium-bandwidth constraints (720p @ 25fps)
+                const stream = await navigator.mediaDevices.getUserMedia(LOW_BANDWIDTH_CONSTRAINTS);
+                window.localStream = stream;
+                localVideo.srcObject = stream;
+                localVideo.play();
+                console.log("Local stream acquired with medium-bandwidth constraints (720p @ 25fps).");
+                return stream;
+            } catch (error) {
+                console.error("Error accessing media devices:", error);
+                updateStatus('Error');
+                displayMessage("Error accessing camera/mic. Make sure permissions are granted and no other app is using them. Medium-bandwidth constraints applied (720p, 25fps).", true);
+                throw error;
+            }
+        }
+
+        /***************************
+         * CALLER (INITIATOR) LOGIC
+         ***************************/
+
+        /** Creates a new call document and initiates the connection. */
+        window.createCall = async function() {
+            const callId = callIdInput.value.trim();
+            if (!callId) {
+                return displayMessage("Please enter a Call ID.", true);
+            }
+            window.callId = callId;
+
+            if (!db || !userId) {
+                return displayMessage("Application not ready. Please wait for initialization.", true);
+            }
+
+            try {
+                await getLocalStream();
+                
+                const callDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'calls', callId);
+                const callDoc = await getDoc(callDocRef);
+
+                if (callDoc.exists()) {
+                    return displayMessage(`Call ID "${callId}" already exists. Try joining it or use a new ID.`, true);
+                }
+                
+                // 1. Setup Peer Connection and start listening for candidates
+                await setupPeerConnection(true, callDocRef);
+
+                // 2. Create the Offer SDP
+                const offer = await window.pc.createOffer();
+                await window.pc.setLocalDescription(offer);
+                
+                // 3. Create call document with the offer
+                await setDoc(callDocRef, {
+                    callerId: userId,
+                    offer: {
+                        sdp: window.pc.localDescription.sdp,
+                        type: window.pc.localDescription.type
+                    }
+                });
+                
+                displayMessage(`Call ID "${callId}" created. Share this ID with the other person.`, false);
+                console.log(`Call ID created: ${callId}. Waiting for callee to join.`);
+
+                // 4. Listen for the Callee's Answer
+                const unsubscribeAnswer = onSnapshot(callDocRef, async (snapshot) => {
+                    const data = snapshot.data();
+                    if (data?.answer && !window.pc.remoteDescription) {
+                        console.log("Received remote answer:", data.answer.type);
+                        await window.pc.setRemoteDescription(new RTCSessionDescription(data.answer));
+                        // After setting the remote answer, start listening for callee's candidates
+                        unsubscribeAnswer(); // Stop listening for the answer
+                        listenForCandidates(callDocRef, 'calleeCandidates');
+                    }
+                });
+
+                // 5. Start listening for the Callee's Candidates immediately after creating the document (before offer is sent)
+                // The onicecandidate listener on PC starts sending caller's candidates immediately.
+
+            } catch (error) {
+                console.error("Error creating call:", error);
+                updateStatus('Error');
+                displayMessage(`Failed to create call: ${error.message}`, true);
+            }
+        }
+
+        /***************************
+         * CALLEE (RECEIVER) LOGIC
+         ***************************/
+
+        /** Joins an existing call and sends the answer. */
+        window.joinCall = async function() {
+            const callId = callIdInput.value.trim();
+            if (!callId) {
+                return displayMessage("Please enter a Call ID to join.", true);
+            }
+            window.callId = callId;
+
+            if (!db || !userId) {
+                return displayMessage("Application not ready. Please wait for initialization.", true);
+            }
+            
+            const callDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'calls', callId);
+
+            try {
+                const callDoc = await getDoc(callDocRef);
+                if (!callDoc.exists() || !callDoc.data()?.offer) {
+                    return displayMessage(`Call ID "${callId}" does not exist or has no active offer.`, true);
+                }
+                const offer = callDoc.data().offer;
+                
+                await getLocalStream();
+                
+                // 1. Setup Peer Connection and start listening for candidates
+                await setupPeerConnection(false, callDocRef);
+
+                // 2. Set the remote description (Offer)
+                await window.pc.setRemoteDescription(new RTCSessionDescription(offer));
+                
+                // 3. Create the Answer SDP
+                const answer = await window.pc.createAnswer();
+                await window.pc.setLocalDescription(answer);
+
+                // 4. Update call document with the answer
+                await updateDoc(callDocRef, {
+                    calleeId: userId,
+                    answer: {
+                        sdp: window.pc.localDescription.sdp,
+                        type: window.pc.localDescription.type
+                    }
+                });
+                
+                displayMessage(`Joined call "${callId}". Connecting...`, false);
+                console.log(`Joined call: ${callId}. Sent answer.`);
+
+                // 5. Listen for the Caller's Candidates
+                listenForCandidates(callDocRef, 'callerCandidates');
+                
+            } catch (error) {
+                console.error("Error joining call:", error);
+                updateStatus('Error');
+                displayMessage(`Failed to join call: ${error.message}`, true);
+            }
+        }
+
+        /** Sets up a listener for remote ICE candidates. */
+        function listenForCandidates(callDocRef, collectionName) {
+            const candidatesCollection = collection(callDocRef, collectionName);
+            onSnapshot(candidatesCollection, (snapshot) => {
+                snapshot.docChanges().forEach(async (change) => {
+                    if (change.type === 'added') {
+                        const candidate = new RTCIceCandidate(change.doc.data());
+                        try {
+                            await window.pc.addIceCandidate(candidate);
+                            console.log(`Added remote ICE candidate from ${collectionName}:`, candidate.candidate.substring(0, 30) + '...');
+                        } catch (e) {
+                            console.error('Error adding remote ICE candidate:', e);
+                        }
+                    }
+                });
+            });
+        }
+        
+        /***************************
+         * CLEANUP
+         ***************************/
+
+        /** Cleans up the WebRTC connection and Firebase document. */
+        window.hangUp = async function() {
+            if (window.pc) {
+                window.pc.close();
+                window.pc = null;
+            }
+
+            if (window.localStream) {
+                window.localStream.getTracks().forEach(track => track.stop());
+                window.localStream = null;
+            }
+            
+            if (window.callId && db && userId) {
+                const callDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'calls', window.callId);
+                try {
+                    const callDoc = await getDoc(callDocRef);
+                    if (callDoc.exists() && callDoc.data()?.callerId === userId) {
+                        // Only the caller should delete the main document
+                        await deleteCallData(callDocRef);
+                        displayMessage(`Call ID "${window.callId}" ended and data cleaned up.`, false);
+                    } else if (callDoc.exists()) {
+                        displayMessage(`Call ID "${window.callId}" ended. The caller must manually clean up the room by hanging up if the document persists.`, false);
+                    }
+                } catch (error) {
+                    console.warn("Could not delete call document, it might have been removed by the other peer.", error);
+                    displayMessage(`Call ended, but cleanup failed. Please refresh.`, true);
+                }
+            }
+
+            window.callId = null;
+            updateStatus('Idle');
+        }
+
+        /** Deletes the call document and sub-collections. */
+        async function deleteCallData(callDocRef) {
+            // Delete subcollections (candidates)
+            const collectionsToDelete = ['callerCandidates', 'calleeCandidates'];
+            for (const collectionName of collectionsToDelete) {
+                const q = collection(callDocRef, collectionName);
+                const snapshot = await getDocs(q);
+                const batch = db.batch();
+                snapshot.docs.forEach((doc) => {
+                    batch.delete(doc.ref);
+                });
+                await batch.commit();
+                console.log(`Cleaned up ${collectionName}.`);
+            }
+            
+            // Delete the main document
+            await deleteDoc(callDocRef);
+            console.log("Main call document deleted.");
+        }
+
+
+        // Start the application setup
+        initializeFirebase();
+
+        // Global functions for button clicks
+        window.createCall = window.createCall;
+        window.joinCall = window.joinCall;
+        window.hangUp = window.hangUp;
+        window.toggleMedia = window.toggleMedia;
+        
+    </script>
+</body>
+</html>
